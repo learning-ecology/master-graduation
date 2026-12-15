@@ -7,13 +7,34 @@ let g,r,vi,reply={},session='',sound,muted=false
 const t=(en,vn)=>vi?vn:en
 const nameOf=()=>esc(r.nickname||r.name)
 const btn=(id,title,style='')=>`<button id="${id}" class="${style}">${title}</button>`
-const img=(src,alt,cls='')=>`<img loading="lazy" class="${cls}" src="${esc(src||'sea.svg')}" alt="${esc(alt)}">`
+const img=(src,alt,cls='')=>`<img loading="${cls==='portrait'?'eager':'lazy'}" decoding="async" fetchpriority="${cls==='portrait'?'high':'auto'}" class="${cls}" src="${esc(src||'sea.svg')}" alt="${esc(alt)}">`
 document.addEventListener('error',e=>{if(e.target.tagName==='IMG'&&!e.target.src.endsWith('sea.svg'))e.target.src='sea.svg'},true)
-for(let i=0;i<165;i++){
+// Fetch the envelope while the private invitation request is in flight.
+const background=new Image()
+background.fetchPriority='high'
+background.src='vintage.jpg'
+let portraits=[],fitObserver,storyObserver
+function preparePhotos(){
+ portraits=[...new Set([r.photo,g.portrait].filter(Boolean))].map(url=>{
+  const image=new Image()
+  image.fetchPriority='high'
+  image.decoding='async'
+  image.src=url
+  image.decode?.().catch(()=>{})
+  return image
+ })
+}
+function addStars(){
+ if($('sky').childElementCount)return
+ const fragment=document.createDocumentFragment()
+ const total=matchMedia('(max-width: 640px)').matches?56:165
+ for(let i=0;i<total;i++){
  let star=document.createElement(i%13?'i':'b'),size=Math.random()*2+.6
  if(i%13===0)star.textContent='✦'
  star.style.cssText=`left:${Math.random()*100}%;top:${Math.random()*100}%;width:${size}px;height:${size}px;font-size:${size*6}px;animation-delay:-${Math.random()*5}s`
- $('sky').append(star)
+ fragment.append(star)
+ }
+ $('sky').append(fragment)
 }
 async function call(action,data={}){
  const res=await fetch(API,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action,token,session,...data})})
@@ -47,10 +68,15 @@ async function init(){
  if(!API)$('switch').onclick=openEditor
  $('music').onclick=music;$('mute').onclick=()=>{muted=!muted;fade();$('mute').textContent=muted?t('Unmute','Bật tiếng'):t('Mute','Tắt tiếng')}
  cover()
+ armMusic()
  }catch(err){main.innerHTML='<section class="center"><h3>Invitation unavailable · Không thể mở thư</h3><p>Please check your link or contact the graduate.</p></section>'}
 }
 // Vintage stationery. Cover layers share the same aspect ratio and photo.
 function cover(){
+ if(!sound)disarm()
+ storyObserver?.disconnect()
+ fitObserver?.disconnect()
+ preparePhotos()
  document.body.classList.remove('reading')
  main.innerHTML=`<section class="center cover">
  <div class="rule label">${t('Especially for','Thân gửi')}</div><h1>${nameOf()}</h1>
@@ -66,11 +92,16 @@ function cover(){
  heading.style.fontSize=''
  while(heading.scrollWidth>heading.clientWidth && parseFloat(getComputedStyle(heading).fontSize)>24)heading.style.fontSize=(parseFloat(getComputedStyle(heading).fontSize)-2)+'px'
  }
- new ResizeObserver(fit).observe(main.firstElementChild)
+ if(window.ResizeObserver){
+  fitObserver=new ResizeObserver(fit)
+  fitObserver.observe(main.firstElementChild)
+ }else fit()
  document.fonts.ready.then(fit)
  let opening=false
  $('open').onclick=main.querySelector('.seal').onclick=()=>{
  if(opening)return;opening=true;main.firstElementChild.classList.add('opening')
+ fitObserver?.disconnect()
+ addStars()
  setTimeout(story,reduced?0:1300)
  }
 }
@@ -119,8 +150,10 @@ function story(){
  d.ontouchstart=e=>x=e.touches[0].clientX;d.ontouchend=e=>{let dx=e.changedTouches[0].clientX-x;if(Math.abs(dx)>50)view(index-Math.sign(dx))}
  }
  document.querySelectorAll('.polaroid').forEach(b=>b.onclick=()=>view(+b.dataset.i))
- let observer=new IntersectionObserver(entries=>entries.forEach(e=>{if(e.isIntersecting){e.target.classList.add('reveal');observer.unobserve(e.target)}}))
- main.querySelectorAll('section:not(:first-of-type),.polaroid').forEach(el=>observer.observe(el))
+ if(!reduced&&window.IntersectionObserver){
+ storyObserver=new IntersectionObserver(entries=>entries.forEach(e=>{if(e.isIntersecting){e.target.classList.add('reveal');storyObserver.unobserve(e.target)}}),{rootMargin:'90px 0px'})
+ main.querySelectorAll('section:not(:first-of-type),.polaroid').forEach(el=>storyObserver.observe(el))
+ }
  extras()
 }
 
@@ -174,18 +207,31 @@ function extras(){
  download(c.toDataURL(),'keepsake.png')
  }
 }
-// Original, gently decaying arpeggios, created only on opt-in.
+// Original, gently decaying arpeggios.
 let melody,playing=false,level,stepper,fadeTimer
 function fade(){
  if(!sound)return
+ if(!level)sound.muted=muted
  let v=playing&&!muted?(main.querySelector('audio')?.paused === false ? .045 : .38):0
  if(level)level.gain.setTargetAtTime(v,sound.currentTime,.12)
- else{clearInterval(fadeTimer);fadeTimer=setInterval(()=>{sound.volume+=(v-sound.volume)*.25;if(Math.abs(v-sound.volume)<.005){sound.volume=v;if(!playing)sound.pause();clearInterval(fadeTimer)}},40)}
+ else{
+  clearInterval(fadeTimer)
+  let ticks=0
+  fadeTimer=setInterval(()=>{
+   sound.volume+=(v-sound.volume)*.25
+   // Some mobile browsers let only the device buttons control volume.
+   if(Math.abs(v-sound.volume)<.005||++ticks>=16){
+    clearInterval(fadeTimer)
+    if(!playing)sound.pause()
+    sound.volume=v
+   }
+  },40)
+ }
 }
-async function music(){
+function buildSound(){
  if(!sound){
- if(g.music){sound=new Audio(g.music);sound.loop=true;sound.volume=0}
- else{sound=new AudioContext();level=sound.createGain();level.gain.value=0;level.connect(sound.destination)
+ if(g.music){sound=new Audio(g.music);sound.loop=true;sound.volume=.01;sound.playsInline=true}
+ else{sound=new (window.AudioContext||window.webkitAudioContext)();level=sound.createGain();level.gain.value=0;level.connect(sound.destination)
  let i=0
  stepper=()=>{if(!playing)return
  const f=[261,392,493,587,220,330,392,523,175,261,330,440,196,294,392,493][i++%16]
@@ -195,9 +241,60 @@ async function music(){
  o.connect(a).connect(level);o.start();o.stop(now+3)}
  };melody=setInterval(stepper,590)}
  }
- playing=!playing
- try{if(playing){if(level){await sound.resume();stepper()}else await sound.play()}}
- catch{playing=false;$('music').textContent=t('Audio unavailable','Không có âm thanh');return}
- fade();$('music').textContent=playing?t('Ⅱ Pause','Ⅱ Dừng'):t('♫ Music','♫ Nhạc');$('mute').hidden=!playing
+}
+
+// Autoplay may reject for HTML audio or remain suspended for Web Audio.
+// Keep the gesture listener until playback succeeds or a manual control takes over.
+const gestures=['pointerdown','touchend','keydown','click']
+let attempt=0
+function disarm(){
+ for(const type of gestures)document.removeEventListener(type,firstGesture,true)
+}
+function firstGesture(e){
+ if(!e.isTrusted||e.target.closest?.('#tools, #editor, audio')||e.repeat)return
+ if(e.type==='pointerdown'&&e.pointerType!=='mouse')return
+ if(e.type==='keydown'&&(e.ctrlKey||e.altKey||e.metaKey))return
+ if(!playing)startSound()
+}
+function armMusic(){
+ for(const type of gestures)document.addEventListener(type,firstGesture,{capture:true,passive:true})
+ startSound()
+}
+function renderSound(){
+ $('music').textContent=playing?t('Ⅱ Pause','Ⅱ Dừng'):t('♫ Music','♫ Nhạc')
+ $('mute').hidden=!playing
+ $('mute').textContent=muted?t('Unmute','Bật tiếng'):t('Mute','Tắt tiếng')
+}
+async function startSound(){
+ const id=++attempt
+ try{
+  buildSound()
+  clearInterval(fadeTimer)
+  if(level)await sound.resume()
+  else await sound.play()
+  if(id!==attempt||!sound)return
+  if(level&&sound.state!=='running')return
+  playing=true
+  disarm()
+  if(level)stepper()
+  fade()
+  renderSound()
+ }catch(err){
+  if(id!==attempt)return
+  playing=false
+  renderSound()
+  if(err.name!=='NotAllowedError'&&err.name!=='AbortError'){
+   disarm()
+   $('music').textContent=t('Retry music','Thử lại nhạc')
+  }
+ }
+}
+function music(){
+ if(!playing){armMusic();return}
+ ++attempt
+ disarm()
+ playing=false
+ fade()
+ renderSound()
 }
 init()

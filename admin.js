@@ -61,14 +61,17 @@ function edit(shared,x){
  if(!shared){data.memories.forEach(memory);form.querySelector('#add').onclick=()=>memory({date:'',photo:'',caption:'',story:''})}
  form.querySelector('#back').onclick=list
  form.onchange=async e=>{
- const f=e.target.files?.[0];if(!f)return
+ let f=e.target.files?.[0];if(!f)return
  if(f.size>5242880){msg.textContent='Choose a file under 5 MB.';e.target.value='';return}
  const target=e.target.previousElementSibling.firstElementChild
  form.inert=true;msg.textContent='Uploading…'
  try{
- let bytes=''
- for(const b of new Uint8Array(await f.arrayBuffer()))bytes+=String.fromCharCode(b)
- target.value=(await request('admin.upload',{bytes:btoa(bytes),type:f.type})).path
+ // Resize photographs once, before sending them to private storage.
+ if(['portrait','photo'].includes(target.name))f=await smallerPhoto(f,target.closest('fieldset')?1600:1100)
+ const bytes=new Uint8Array(await f.arrayBuffer())
+ let binary=''
+ for(let i=0;i<bytes.length;i+=16384)binary+=String.fromCharCode(...bytes.subarray(i,i+16384))
+ target.value=(await request('admin.upload',{bytes:btoa(binary),type:f.type})).path
  msg.textContent='Uploaded. Save to apply.'
  }finally{form.inert=false}
  }
@@ -84,4 +87,25 @@ function edit(shared,x){
  try{await request(shared?'admin.event':'admin.save',{data:obj,id:x?.id,email:form.querySelector('#email')?.value});await list()}finally{form.inert=false}
  }
  scrollTo(0,0)
+}
+
+// Preserve logos, audio and small originals. Keep the original on codec failure.
+async function smallerPhoto(file,limit){
+ if(!['image/jpeg','image/png','image/webp'].includes(file.type)||file.size<170000)return file
+ const url=URL.createObjectURL(file)
+ try{
+  const image=new Image()
+  image.src=url
+  await image.decode()
+  const ratio=Math.min(1,limit/Math.max(image.naturalWidth,image.naturalHeight))
+  const canvas=document.createElement('canvas')
+  canvas.width=Math.max(1,Math.round(image.naturalWidth*ratio))
+  canvas.height=Math.max(1,Math.round(image.naturalHeight*ratio))
+  const context=canvas.getContext('2d')
+  context.imageSmoothingQuality='high'
+  context.drawImage(image,0,0,canvas.width,canvas.height)
+  const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/webp',.86))
+  return blob&&blob.size<file.size?blob:file
+ }catch{return file}
+ finally{URL.revokeObjectURL(url)}
 }
